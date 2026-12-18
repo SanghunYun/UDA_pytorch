@@ -96,8 +96,16 @@ def main(cfg, model_cfg):
         if unsup_batch:
             # ori
             with torch.no_grad():
+                # softmax temperature controlling
+                # Per the UDA paper and this repo's README, tau sharpens the
+                # predictions on the *original* example (Softmax(l(x)/tau));
+                # the augmented side keeps temperature 1.
+                # Official implementation for reference:
+                # https://github.com/google-research/uda/blob/master/text/uda.py#L159
+                uda_softmax_temp = cfg.uda_softmax_temp if cfg.uda_softmax_temp > 0 else 1.
                 ori_logits = model(ori_input_ids, ori_segment_ids, ori_input_mask)
-                ori_prob   = F.softmax(ori_logits, dim=-1)    # KLdiv target
+                ori_prob     = F.softmax(ori_logits, dim=-1)                 # confidence mask
+                tgt_ori_prob = F.softmax(ori_logits / uda_softmax_temp, dim=-1)  # KLdiv target (sharpened)
                 # ori_log_prob = F.log_softmax(ori_logits, dim=-1)
 
                 # confidence-based masking
@@ -109,9 +117,7 @@ def main(cfg, model_cfg):
                 unsup_loss_mask = unsup_loss_mask.to(_get_device())
                     
             # aug
-            # softmax temperature controlling
-            uda_softmax_temp = cfg.uda_softmax_temp if cfg.uda_softmax_temp > 0 else 1.
-            aug_log_prob = F.log_softmax(logits[sup_size:] / uda_softmax_temp, dim=-1)
+            aug_log_prob = F.log_softmax(logits[sup_size:], dim=-1)
 
             # KLdiv loss
             """
@@ -125,7 +131,7 @@ def main(cfg, model_cfg):
                 The official unsup_loss is divided by total
                 https://github.com/google-research/uda/blob/master/text/uda.py#L175
             """
-            unsup_loss = torch.sum(unsup_criterion(aug_log_prob, ori_prob), dim=-1)
+            unsup_loss = torch.sum(unsup_criterion(aug_log_prob, tgt_ori_prob), dim=-1)
             unsup_loss = torch.sum(unsup_loss * unsup_loss_mask, dim=-1) / torch.max(torch.sum(unsup_loss_mask, dim=-1), torch_device_one())
             final_loss = sup_loss + cfg.uda_coeff*unsup_loss
 
